@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  reaper-job:
+    build:
+      context: .
+      dockerfile: docker/reaper/Dockerfile
+    volumes:
+      - ${URL_FILE:-./example-urls.txt}:/app/urls.txt
+    command: ["-rabbitmq-url", "amqp://guest:guest@rabbitmq:5672/", "-source", "filesystem", "-file", "/app/urls.txt", "-config", "${CONFIG:-find-rce}"]
+    networks:
+      - rce-finder-net
+    external_links:
+      - rce-finder-rabbitmq:rabbitmq
+
+  keygen-job:
+    build:
+      context: .
+      dockerfile: docker/keygen/Dockerfile
+    volumes:
+      - ./configs.yml:/app/configs.yml
+      - ./keys:/app/keys
+    command: ${KEYGEN_ARGS:-"-gen-keys"}
+    networks:
+      - rce-finder-net
+
+networks:
+  rce-finder-net:
+    external: true 

@@ -1,0 +1,112 @@
+version: '3.8'
+
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rce-finder-rabbitmq
+    ports:
+      - "5672:5672"    # AMQP protocol
+      - "15672:15672"  # Management UI
+    healthcheck:
+      test: ["CMD", "rabbitmqctl", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - rce-finder-net
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+
+  keygen:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - GO_VERSION=1.23.0
+    container_name: rce-finder-keygen
+    volumes:
+      - ./configs.yml:/app/configs.yml
+      - ./keys:/app/keys
+    command: ["/bin/keygen", "-gen-keys", "-pub-key", "/app/keys/public.key", "-priv-key", "/app/keys/private.key"]
+    networks:
+      - rce-finder-net
+
+  sign-config:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - GO_VERSION=1.23.0
+    container_name: rce-finder-sign-config
+    volumes:
+      - ./configs.yml:/app/configs.yml
+      - ./keys:/app/keys
+    command: ["/bin/keygen", "-config", "/app/configs.yml", "-priv-key", "/app/keys/private.key", "-output", "/app/configs.yml"]
+    depends_on:
+      - keygen
+    networks:
+      - rce-finder-net
+
+  inspector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - GO_VERSION=1.23.0
+    container_name: rce-finder-inspector
+    volumes:
+      - ./configs.yml:/app/configs.yml
+      - ./keys:/app/keys
+      - ./output:/app/output
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      sign-config:
+        condition: service_completed_successfully
+    command: ["/bin/inspector", "-rabbitmq-url", "amqp://guest:guest@rabbitmq:5672/", "-pub-key", "/app/keys/public.key"]
+    networks:
+      - rce-finder-net
+
+  hoarder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - GO_VERSION=1.23.0
+    container_name: rce-finder-hoarder
+    volumes:
+      - hoarder-temp:/app/temp_repos
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      inspector:
+        condition: service_started
+    command: ["/bin/hoarder", "-rabbitmq-url", "amqp://guest:guest@rabbitmq:5672/", "-temp-dir", "/app/temp_repos"]
+    networks:
+      - rce-finder-net
+
+  reaper:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - GO_VERSION=1.23.0
+    container_name: rce-finder-reaper
+    volumes:
+      - ./example-urls.txt:/app/example-urls.txt
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      hoarder:
+        condition: service_started
+    command: ["/bin/reaper", "-rabbitmq-url", "amqp://guest:guest@rabbitmq:5672/", "-source", "filesystem", "-file", "/app/example-urls.txt", "-config", "find-rce"]
+    networks:
+      - rce-finder-net
+
+networks:
+  rce-finder-net:
+    driver: bridge
+
+volumes:
+  rabbitmq-data:
+  hoarder-temp:
